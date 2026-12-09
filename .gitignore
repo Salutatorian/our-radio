@@ -1,0 +1,7 @@
+/target/
+*.asi
+*.dll
+*.log
+*.mp4
+/music/
+/mods/

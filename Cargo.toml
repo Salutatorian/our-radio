@@ -1,0 +1,18 @@
+[package]
+name = "our-radio"
+version = "0.1.0"
+edition = "2021"
+description = "In-car station that plays local music files through ViceHook"
+
+[lib]
+crate-type = ["cdylib"]
+name = "our_radio"
+
+[profile.release]
+panic = "abort"
+lto = false
+
+[dependencies]
+rodio = "=0.19.0"
+symphonia = { version = "0.5.5", features = ["aac", "isomp4", "mp3", "flac", "ogg", "vorbis", "wav", "pcm"] }
+windows = { version = "0.61", features = ["Media_Control", "Win32_System_WinRT"] }
