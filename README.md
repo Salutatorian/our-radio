@@ -77,7 +77,3 @@ Rename `target\release\our_radio.dll` to `our-radio.asi` when installing it. The
 ```powershell
 python tools/encode_logo.py docs/station-logo.jpg src/station-logo.bc7
 ```
-
-The wheel integration was informed by [kunaiss's PC Custom Radio mod](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) and [mastersword64's GTA6-FM](https://github.com/mastersword64/GTA6-FM). The [unused-slot texture approach](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/blob/main/src/custom_logo.hpp) is documented by kunaiss.
-
-This is an unofficial fan mod. The game, logos, and music shown in the demo belong to their respective owners; no game data or music library is included.
