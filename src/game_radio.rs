@@ -13,6 +13,7 @@ const TAB_COUNT: usize = 0x10;
 const LIST: usize = 0x40;
 const COUNT: usize = 0x840;
 const WHEEL: usize = 0x964;
+const MAX_WHEEL_ENTRIES: usize = 39;
 const CHANGED: usize = 0x978;
 const CURRENT: usize = 0xF60;
 const STATION_BYTES: usize = 0x668;
@@ -28,6 +29,7 @@ const LOOKUP_BYTES: [u8; 14] = [
 
 static mut BASE: *mut u8 = ptr::null_mut();
 static mut OBJECT: usize = 0;
+static mut CURRENT_STATION: u64 = 0;
 static mut CLONE: *mut u8 = ptr::null_mut();
 static mut BUILT: bool = false;
 static mut ON_WHEEL: bool = false;
@@ -612,12 +614,101 @@ fn add_wheel_entry(object: usize, wheel: u32) {
 }
 
 fn wheel_index(object: usize, wheel: u32, clone: u64) -> Option<u32> {
+    let mut snapshot = [0; MAX_WHEEL_ENTRIES * 8];
+    if let Some(bytes) = snapshot.get_mut(..wheel as usize * 8) {
+        if read_bytes(object + LIST, bytes) {
+            return wheel_snapshot_index(bytes, clone);
+        }
+    }
+    // Keep individual reads if the list crosses a memory region boundary.
     for index in 0..wheel {
         if read_u64(object + LIST + index as usize * 8) == Some(clone) {
             return Some(index);
         }
     }
     None
+}
+
+fn wheel_snapshot_index(bytes: &[u8], clone: u64) -> Option<u32> {
+    let clone = clone.to_le_bytes();
+    bytes.chunks_exact(8).position(|slot| slot == clone).map(|index| index as u32)
+}
+
+fn valid_wheel(count: u32, wheel: u32) -> bool {
+    (100..250).contains(&count) && (10..=MAX_WHEEL_ENTRIES as u32).contains(&wheel)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WheelState {
+    count: u32,
+    wheel: u32,
+    has_clone: bool,
+    current: u64,
+}
+
+fn wheel_state(object: usize, clone: u64) -> Option<WheelState> {
+    let mut snapshot = [0; CURRENT + 8 - LIST];
+    if read_bytes(object + LIST, &mut snapshot) {
+        return wheel_state_from_snapshot(&snapshot, clone);
+    }
+
+    // Keep the guarded per-field path if the object's fields span regions.
+    let count = read_u32(object + COUNT)?;
+    let wheel = read_u32(object + WHEEL)?;
+    if !valid_wheel(count, wheel) {
+        return None;
+    }
+    Some(WheelState {
+        count,
+        wheel,
+        has_clone: clone != 0 && wheel_index(object, wheel, clone).is_some(),
+        current: read_u64(object + CURRENT).unwrap_or(0),
+    })
+}
+
+fn wheel_state_from_snapshot(snapshot: &[u8; CURRENT + 8 - LIST], clone: u64) -> Option<WheelState> {
+    let count = u32::from_le_bytes(snapshot[COUNT - LIST..COUNT - LIST + 4].try_into().unwrap());
+    let wheel = u32::from_le_bytes(snapshot[WHEEL - LIST..WHEEL - LIST + 4].try_into().unwrap());
+    if !valid_wheel(count, wheel) {
+        return None;
+    }
+    Some(WheelState {
+        count,
+        wheel,
+        has_clone: clone != 0 && wheel_snapshot_index(&snapshot[..wheel as usize * 8], clone).is_some(),
+        current: u64::from_le_bytes(snapshot[CURRENT - LIST..].try_into().unwrap()),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn wheel_snapshot_finds_the_station_only_at_a_complete_slot() {
+    let clone = 0x1122_3344_5566_7788u64;
+    let mut bytes = [0; 24];
+    bytes[16..].copy_from_slice(&clone.to_le_bytes());
+    assert_eq!(wheel_snapshot_index(&bytes, clone), Some(2));
+    assert_eq!(wheel_snapshot_index(&bytes[..23], clone), None);
+    assert_eq!(wheel_snapshot_index(&bytes[1..], clone), None);
+}
+
+#[cfg(test)]
+#[test]
+fn wheel_state_rejects_bad_counts_and_ignores_stations_past_the_wheel() {
+    let clone = 0x1122_3344_5566_7788u64;
+    let mut snapshot = [0; CURRENT + 8 - LIST];
+    snapshot[COUNT - LIST..COUNT - LIST + 4].copy_from_slice(&120u32.to_le_bytes());
+    snapshot[80..88].copy_from_slice(&clone.to_le_bytes());
+    snapshot[CURRENT - LIST..].copy_from_slice(&clone.to_le_bytes());
+    snapshot[WHEEL - LIST..WHEEL - LIST + 4].copy_from_slice(&10u32.to_le_bytes());
+    assert_eq!(wheel_state_from_snapshot(&snapshot, clone), Some(WheelState {
+        count: 120, wheel: 10, has_clone: false, current: clone,
+    }));
+    snapshot[WHEEL - LIST..WHEEL - LIST + 4].copy_from_slice(&11u32.to_le_bytes());
+    assert_eq!(wheel_state_from_snapshot(&snapshot, clone), Some(WheelState {
+        count: 120, wheel: 11, has_clone: true, current: clone,
+    }));
+    snapshot[WHEEL - LIST..WHEEL - LIST + 4].copy_from_slice(&40u32.to_le_bytes());
+    assert_eq!(wheel_state_from_snapshot(&snapshot, clone), None);
 }
 
 fn ui_has_custom(object: usize) -> bool {
@@ -663,7 +754,10 @@ pub fn tick(base: *mut c_void, station_name: &str) -> Option<&'static str> {
     if base.is_null() {
         return None;
     }
-    unsafe { BASE = base as *mut u8 };
+    unsafe {
+        BASE = base as *mut u8;
+        CURRENT_STATION = 0;
+    }
     if let Err(error) = install_text(base as *mut u8) {
         return Some(error);
     }
@@ -681,15 +775,14 @@ pub fn tick(base: *mut c_void, station_name: &str) -> Option<&'static str> {
             return Some("wheel: the radio is not ready yet");
         }
         OBJECT = slot as usize;
-        let count = read_u32(OBJECT + COUNT).unwrap_or(0);
-        let wheel = read_u32(OBJECT + WHEEL).unwrap_or(0);
-        if !(100..250).contains(&count) || !(10..40).contains(&wheel) {
+        let Some(WheelState { count, wheel, has_clone, current }) = wheel_state(OBJECT, CLONE as u64) else {
             return Some("wheel: the radio list does not look like this game");
-        }
+        };
+        CURRENT_STATION = current;
         // Read the wheel back. A log line from the moment of the insert is not
         // proof the station is still there after the car radio is built.
         if !CLONE.is_null() {
-            if wheel_index(OBJECT, wheel, CLONE as u64).is_some() {
+            if has_clone {
                 ON_WHEEL = true;
                 if crate::logo::ready() && !ART_BOUND && bind_original_art(OBJECT) {
                     ART_BOUND = true;
@@ -711,7 +804,7 @@ pub fn tick(base: *mut c_void, station_name: &str) -> Option<&'static str> {
         if INSERTS >= 12 {
             return Some("wheel: the game keeps removing My Station");
         }
-        let current = read_u64(OBJECT + CURRENT).unwrap_or(0) as usize;
+        let current = current as usize;
         let mut template = 0usize;
         for index in 1..wheel {
             let Some(station) = read_u64(OBJECT + LIST + index as usize * 8) else {
@@ -763,7 +856,7 @@ pub fn tick(base: *mut c_void, station_name: &str) -> Option<&'static str> {
 }
 
 pub fn selected() -> bool {
-    unsafe { ON_WHEEL && OBJECT != 0 && read_u64(OBJECT + CURRENT) == Some(CLONE as u64) }
+    unsafe { ON_WHEEL && CURRENT_STATION != 0 && CURRENT_STATION == CLONE as u64 }
 }
 
 /// Our station is selected and the radio is on: the game gives the station
@@ -810,10 +903,5 @@ pub fn new_text_lookups(seen: &mut HashSet<u64>) -> Vec<String> {
 
 /// The station the player hears right now; 0 when on foot.
 pub fn current() -> u64 {
-    unsafe {
-        if OBJECT == 0 {
-            return 0;
-        }
-        read_u64(OBJECT + CURRENT).unwrap_or(0)
-    }
+    unsafe { CURRENT_STATION }
 }

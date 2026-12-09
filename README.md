@@ -4,7 +4,7 @@ Play your own music on the in-game vehicle radio wheel. **MY STATION** has origi
 
 ![My Station on the vehicle radio wheel with its vinyl-road artwork, playing Moon River by Frank Ocean](docs/radio-wheel.png)
 
-[Download the Windows plugin and the gameplay video](https://github.com/Salutatorian/our-radio/releases/tag/v0.1.0)
+[Download the latest Windows plugin](https://github.com/Salutatorian/our-radio/releases/latest) · [Gameplay video](https://github.com/Salutatorian/our-radio/releases/tag/v0.1.0)
 
 ## Compatibility
 
@@ -13,7 +13,7 @@ Tested on Windows with the Xbox Series S game build **1.0.2.1**, the AMD CNF/LAR
 ## Install
 
 1. Make sure ViceHook is installed and loading `.asi` plugins in your runner's `mods` directory. This release does not include ViceHook, the runner, or the game.
-2. Close the game. Download **`our-radio.asi`** from the [release](https://github.com/Salutatorian/our-radio/releases/tag/v0.1.0). Put it directly in `<CNF folder>\mods\`. If updating, back up your previous `.asi` outside `mods` and replace it; leave only one copy in `mods`.
+2. Close the game. Download **`our-radio.asi`** from the [latest release](https://github.com/Salutatorian/our-radio/releases/latest). Put it directly in `<CNF folder>\mods\`. If updating, back up your previous `.asi` outside `mods` and replace it; leave only one copy in `mods`.
 3. Create `<CNF folder>\mods\our-radio\music\` and copy in your own `.mp3`, `.m4a`, `.flac`, `.ogg`, or `.wav` files. Subfolders are scanned too.
 4. Optional: create `mods\our-radio\station.txt`. Put your station name on the first line. Leave the file out to use **My Station**. This only changes the name, not the artwork.
 5. Launch the game normally, get in a car, open the radio wheel, and select **MY STATION**. In the tested setup it appears after Back Country.
@@ -36,7 +36,8 @@ In the tested install, `<CNF folder>` was `E:\CNF-AMD-v1.1.6-game\CNF`. Use your
 
 - My Station uses the game's built-in radio wheel. There are no on-foot playback shortcuts or spawned radios.
 - **Page Down** goes to the next song; **Page Up** goes to the previous one. These keys are intended for when the wheel is open and My Station is playing. The plugin recognizes an open wheel by recent song-label requests, with a 300 ms timeout. There is no global driving skip and no custom controller bind.
-- Songs are discovered at launch, sorted by path within each folder, and played in order. The list wraps in both directions. Restart the game to pick up newly added files. A file that fails to open is logged and skipped.
+- **−** and **= / +** (or numpad **− / +**) change My Station's volume in 5-point steps from 0% to 100%, only with the wheel open and My Station playing. It starts at 35% each launch. This changes only My Station, not the game's other audio.
+- Songs from the music folder and its subfolders are shuffled together once at launch. When a song ends, the next track in that order plays. Page Up/Down move backward and forward through the same list, which wraps. Exiting and reentering a car or tuning away and back does not reshuffle or restart the current track. Restart the game to pick up new files and get a new order. A file that fails to open is logged and skipped.
 - Title and artist use the file's metadata when present. For missing tags, `Artist - Title` supplies both fields; otherwise the filename stem supplies the title. Edit or clear an incorrect embedded tag before relying on the filename.
 - Title and artist are handed to the game's wheel renderer. There's no top-left overlay.
 - Turning the radio off stops audible playback. The plugin allows about **0.6 seconds** while seated to distinguish an actual switch-off from the start of an exit animation. Switching to another station stops the custom audio.

@@ -8,10 +8,11 @@ mod logo;
 mod song;
 mod media;
 
+use std::collections::{hash_map::RandomState, HashSet};
 use std::ffi::c_void;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,10 @@ const FORGET_METERS: f32 = 150.0;
 const VK_PRIOR: u32 = 0x21;
 const VK_NEXT: u32 = 0x22;
 const VK_DELETE: u32 = 0x2E;
+const VK_ADD: u32 = 0x6B;
+const VK_SUBTRACT: u32 = 0x6D;
+const VK_OEM_PLUS: u32 = 0xBB;
+const VK_OEM_MINUS: u32 = 0xBD;
 
 const CMD_NONE: i32 = 0;
 const CMD_NEXT: i32 = 1;
@@ -55,6 +60,8 @@ const CMD_VOL_UP: i32 = 5;
 const CMD_VOL_DOWN: i32 = 6;
 const CMD_SOURCE_NEXT: i32 = 7;
 const CMD_SOURCE_PREV: i32 = 8;
+const DEFAULT_VOLUME: u8 = 35;
+const VOLUME_STEP: i8 = 5;
 
 const SOURCE_FILES: u8 = 0;
 const SOURCE_SPOTIFY: u8 = 1;
@@ -96,7 +103,7 @@ struct Player {
     files: Vec<PathBuf>,
     index: usize,
     loaded: Option<PathBuf>,
-    volume: f32,
+    volume: u8,
     enabled: bool,
     held_pause: bool,
     told_user: bool,
@@ -186,11 +193,10 @@ fn collect_songs(dir: &Path, out: &mut Vec<PathBuf>) {
         Ok(entries) => entries,
         Err(_) => return,
     };
-    let mut found = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_songs(&path, &mut found);
+            collect_songs(&path, out);
             continue;
         }
         let ok = path
@@ -199,15 +205,49 @@ fn collect_songs(dir: &Path, out: &mut Vec<PathBuf>) {
             .map(|e| matches!(e.to_ascii_lowercase().as_str(), "mp3" | "flac" | "wav" | "ogg" | "m4a"))
             .unwrap_or(false);
         if ok {
-            found.push(path);
+            out.push(path);
         }
     }
-    found.sort();
-    out.extend(found);
+}
+
+fn shuffle_songs(files: &mut [PathBuf], seed: &RandomState) {
+    files.sort_by_cached_key(|path| seed.hash_one(path));
+}
+
+#[test]
+fn shuffle_keeps_every_track_and_has_one_order_for_the_session() {
+    let seed = RandomState::new();
+    let files: Vec<_> = (0..32).map(|i| PathBuf::from(format!("track-{i:02}.mp3"))).collect();
+    let mut shuffled = files.clone();
+    let mut reversed: Vec<_> = files.iter().rev().cloned().collect();
+    shuffle_songs(&mut shuffled, &seed);
+    shuffle_songs(&mut reversed, &seed);
+    assert_eq!(shuffled, reversed);
+    shuffled.sort();
+    assert_eq!(shuffled, files);
 }
 
 fn take_command() -> i32 {
     COMMAND.swap(CMD_NONE, Ordering::Relaxed)
+}
+
+fn adjusted_volume(volume: u8, command: i32, wheel: bool, tuned: bool) -> u8 {
+    match (command, wheel, tuned) {
+        (CMD_VOL_UP, true, true) => volume.saturating_add_signed(VOLUME_STEP).min(100),
+        (CMD_VOL_DOWN, true, true) => volume.saturating_add_signed(-VOLUME_STEP),
+        _ => volume,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn volume_steps_only_on_my_station_in_the_wheel_and_stays_in_range() {
+    assert_eq!(adjusted_volume(35, CMD_VOL_UP, true, true), 40);
+    assert_eq!(adjusted_volume(35, CMD_VOL_DOWN, true, true), 30);
+    assert_eq!(adjusted_volume(98, CMD_VOL_UP, true, true), 100);
+    assert_eq!(adjusted_volume(2, CMD_VOL_DOWN, true, true), 0);
+    assert_eq!(adjusted_volume(35, CMD_VOL_UP, false, true), 35);
+    assert_eq!(adjusted_volume(35, CMD_VOL_UP, true, false), 35);
 }
 
 unsafe extern "system" fn on_key(
@@ -225,6 +265,8 @@ unsafe extern "system" fn on_key(
     let cmd = match key {
         VK_NEXT => CMD_NEXT,
         VK_PRIOR => CMD_PREV,
+        VK_OEM_PLUS | VK_ADD if game_radio::wheel_open() => CMD_VOL_UP,
+        VK_OEM_MINUS | VK_SUBTRACT if game_radio::wheel_open() => CMD_VOL_DOWN,
         _ => CMD_NONE,
     };
     if cmd != CMD_NONE {
@@ -344,7 +386,7 @@ impl Player {
     fn open(hook: &Hook, files: Vec<PathBuf>) -> Option<Player> {
         let (stream, handle) = OutputStream::try_default().ok()?;
         let sink = Sink::try_new(&handle).ok()?;
-        sink.set_volume(0.35);
+        sink.set_volume(f32::from(DEFAULT_VOLUME) / 100.0);
         log(hook, &format!("our-radio: {} songs", files.len()));
         Some(Player {
             _stream: stream,
@@ -352,7 +394,7 @@ impl Player {
             files,
             index: 0,
             loaded: None,
-            volume: 0.35,
+            volume: DEFAULT_VOLUME,
             enabled: true,
             held_pause: false,
             told_user: false,
@@ -446,7 +488,7 @@ impl Player {
         self.song_artist = source.artist.clone().unwrap_or(name_artist);
         self.sink.stop();
         self.sink.append(effect::CarSpeaker::new(source, self.car.clone()));
-        self.sink.set_volume(self.volume);
+        self.sink.set_volume(f32::from(self.volume) / 100.0);
         self.loaded = Some(path);
     }
 
@@ -471,6 +513,7 @@ unsafe extern "system" fn script_main() {
     let _ = std::fs::create_dir_all(&songs);
     let mut files = Vec::new();
     collect_songs(&songs, &mut files);
+    shuffle_songs(&mut files, &RandomState::new());
     let name = station_name(module);
     log(&hook, &format!("our-radio: station \"{name}\" folder {}", songs.display()));
     let mut player = Player::open(&hook, files);
@@ -566,10 +609,17 @@ unsafe extern "system" fn script_main() {
         if let Some(player) = player.as_mut() {
             player.car.alive(paused);
             let tuned = game_radio::playing();
-            match take_command() {
+            let command = take_command();
+            match command {
                 CMD_NEXT if tuned && wheel => player.step(1),
                 CMD_PREV if tuned && wheel => player.step(-1),
                 _ => {}
+            }
+            let volume = adjusted_volume(player.volume, command, wheel, tuned);
+            if volume != player.volume {
+                player.volume = volume;
+                player.sink.set_volume(f32::from(volume) / 100.0);
+                log(&hook, &format!("our-radio: volume {volume}%"));
             }
             game_radio::show_song(tuned);
             let mut audible = false;
