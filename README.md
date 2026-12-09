@@ -8,7 +8,7 @@ Play your own music on the in-game vehicle radio wheel. **MY STATION** has origi
 
 ## Compatibility
 
-Tested on Windows with the Xbox Series S game build **1.0.2.1**, the AMD CNF/LARP runner **1.1.6**, and **ViceHook 0.3.2**. The new artwork and native song labels are shown together in the screenshot above. The plugin uses build-specific offsets. Other builds, runners, and platforms are untested. This is a vehicle station; portable and on-demand radio support is not included.
+Tested on Windows with the Xbox Series S game build **1.0.2.1**, the AMD CNF/LARP runner **1.1.6**, and **ViceHook 0.3.2**. The new artwork and native song labels are shown together in the screenshot above. The plugin uses build-specific offsets. Other builds, runners, and platforms are untested. The car radio wheel is the only confirmed native integration. Motorcycles and boats are unverified, and the mod does not integrate with native headphones, portable radios, On Demand, or ambient/NPC radios.
 
 ## Install
 
@@ -34,6 +34,7 @@ In the tested install, `<CNF folder>` was `E:\CNF-AMD-v1.1.6-game\CNF`. Use your
 
 ## Playback and controls
 
+- My Station uses the game's built-in radio wheel. There are no on-foot playback shortcuts or spawned radios.
 - **Page Down** goes to the next song; **Page Up** goes to the previous one. These keys are intended for when the wheel is open and My Station is playing. The plugin recognizes an open wheel by recent song-label requests, with a 300 ms timeout. There is no global driving skip and no custom controller bind.
 - Songs are discovered at launch, sorted by path within each folder, and played in order. The list wraps in both directions. Restart the game to pick up newly added files. A file that fails to open is logged and skipped.
 - Title and artist use the file's metadata when present. For missing tags, `Artist - Title` supplies both fields; otherwise the filename stem supplies the title. Edit or clear an incorrect embedded tag before relying on the filename.
