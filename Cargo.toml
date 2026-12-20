@@ -1,12 +1,21 @@
 [package]
 name = "our-radio"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "In-car station that plays local music files through ViceHook"
+description = "Local music and Spotify desktop playback on the radio wheel through ViceHook"
+license = "MIT"
+repository = "https://github.com/Salutatorian/our-radio"
 
 [lib]
 crate-type = ["cdylib"]
 name = "our_radio"
+
+[features]
+default = ["desktop-music"]
+world-radio-trace = []
+radio-diagnostics = []
+desktop-music = []
+art-trace = []
 
 [profile.release]
 panic = "abort"
@@ -15,4 +24,15 @@ lto = false
 [dependencies]
 rodio = "=0.19.0"
 symphonia = { version = "0.5.5", features = ["aac", "isomp4", "mp3", "flac", "ogg", "vorbis", "wav", "pcm"] }
-windows = { version = "0.61", features = ["Media_Control", "Win32_System_WinRT"] }
+windows = { version = "0.61", features = [
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+] }
+windows-core = "0.61"

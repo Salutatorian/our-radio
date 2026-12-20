@@ -1,81 +1,91 @@
 # Our Radio
 
-Play your own music on the in-game vehicle radio wheel. **MY STATION** has original vinyl-road artwork and shows the song title and artist underneath the station name, in the same font and layout as the built-in stations.
+Play your own music on the GTA VI radio wheel. **My Station** shuffles local songs. **Desktop Music** plays the Spotify desktop app through the car speakers. Step outside and the sound pans toward the car, gets muffled and fades with distance.
 
-![My Station on the vehicle radio wheel with its vinyl-road artwork, playing Moon River by Frank Ocean](docs/radio-wheel.png)
+[Download our-radio.asi](https://github.com/Salutatorian/our-radio/releases/latest/download/our-radio.asi) · [Release notes and checksums](https://github.com/Salutatorian/our-radio/releases/latest) · [Install with an AI assistant](INSTALL.md) · [Report a problem](https://github.com/Salutatorian/our-radio/issues/new)
 
-[Download the latest Windows plugin](https://github.com/Salutatorian/our-radio/releases/latest) · [Gameplay video](https://github.com/Salutatorian/our-radio/releases/tag/v0.1.0)
+![My Station showing a local song on the vehicle radio wheel](docs/radio-wheel.png)
 
-## Compatibility
+*My Station in an earlier build with custom artwork enabled. The icon depends on the launcher.*
 
-Tested on Windows with the Xbox Series S game build **1.0.2.1**, the AMD CNF/LARP runner **1.1.6**, and **ViceHook 0.3.2**. The new artwork and native song labels are shown together in the screenshot above. The plugin uses build-specific offsets. Other builds, runners, and platforms are untested. The car radio wheel is the only confirmed native integration. Motorcycles and boats are unverified, and the mod does not integrate with native headphones, portable radios, On Demand, or ambient/NPC radios.
+## Can I use my launcher?
 
-## Install
+You need **Windows x64, GTA VI Xbox Series build 1.0.2.1 and ViceHook**. Look for `build 1794606036` in the active launcher's `ViceHook.log`. The plugin checks that build before it touches the radio. A different version needs a code port. Changing the name of a folder won't make it compatible.
 
-1. Make sure ViceHook is installed and loading `.asi` plugins in your runner's `mods` directory. This release does not include ViceHook, the runner, or the game.
-2. Close the game. Download **`our-radio.asi`** from the [latest release](https://github.com/Salutatorian/our-radio/releases/latest). Put it directly in `<CNF folder>\mods\`. If updating, back up your previous `.asi` outside `mods` and replace it; leave only one copy in `mods`.
-3. Create `<CNF folder>\mods\our-radio\music\` and copy in your own `.mp3`, `.m4a`, `.flac`, `.ogg`, or `.wav` files. Subfolders are scanned too.
-4. Optional: create `mods\our-radio\station.txt`. Put your station name on the first line. Leave the file out to use **My Station**. This only changes the name, not the artwork.
-5. Launch the game normally, get in a car, open the radio wheel, and select **MY STATION**. In the tested setup it appears after Back Country.
+| Setup | What we know |
+| --- | --- |
+| LarpCity with ViceHook 0.3.2 | The development build registered both stations on the wheel. |
+| VODKA-RDNA with ViceHook | The development plugin loaded. Playback still needs in-game confirmation. |
+| CNF / LARP and Frontier | Earlier versions were developed on these runners. Check the build and active mods folder. |
+| Other launchers | Possible if they load the same game build and ViceHook API. Untested. |
 
-Your folders should look like this:
+Tabletop radios are experimental. Open the station selector beside the radio and tune it there. The game must expose an active radio voice. Ambient speakers, headphones and every portable radio are outside the confirmed coverage.
+
+## Install in a few minutes
+
+1. Save and close the game. Find the **active** folder with `ViceHook.dll` and a recent `ViceHook.log`. If ViceHook is missing, follow your launcher's ViceHook setup guide first. The download contains only Our Radio.
+2. Download **our-radio.asi** from the release assets. If you already have a copy, back it up outside all plugin folders. Put the new file beside `ViceHook.dll`. Keep only one copy loaded.
+3. Start a song in Spotify for Windows, or add your own music files as shown below. You can use both stations or just one.
+4. Launch normally, get in a car and open the radio wheel. Choose **Desktop Music** for Spotify or **My Station** for local files. Reopen the wheel if it closes while tuning.
 
 ```text
-CNF/
-└── mods/
-    ├── our-radio.asi
-    └── our-radio/
-        ├── station.txt                  (optional)
-        └── music/
-            └── Artist - Song Title.m4a
+<active plugin folder>/
+├── ViceHook.dll
+├── our-radio.asi
+└── our-radio/
+    ├── station.txt               optional local station name, first line only
+    └── music/
+        └── Artist - Title.flac   your own files and subfolders
 ```
 
-In the tested install, `<CNF folder>` was `E:\CNF-AMD-v1.1.6-game\CNF`. Use your own path if it differs.
+For a guided install, copy the prompt in [INSTALL.md](INSTALL.md) into ChatGPT, Claude or another assistant. It covers multiple launcher folders, backups, verification and rollback.
 
-## Playback and controls
+## Controls
 
-- My Station uses the game's built-in radio wheel. There are no on-foot playback shortcuts or spawned radios.
-- **Page Down** goes to the next song; **Page Up** goes to the previous one. These keys are intended for when the wheel is open and My Station is playing. The plugin recognizes an open wheel by recent song-label requests, with a 300 ms timeout. There is no global driving skip and no custom controller bind.
-- **−** and **= / +** (or numpad **− / +**) change My Station's volume in 5-point steps from 0% to 100%, only with the wheel open and My Station playing. It starts at 35% each launch. This changes only My Station, not the game's other audio.
-- Songs from the music folder and its subfolders are shuffled together once at launch. When a song ends, the next track in that order plays. Page Up/Down move backward and forward through the same list, which wraps. Exiting and reentering a car or tuning away and back does not reshuffle or restart the current track. Restart the game to pick up new files and get a new order. A file that fails to open is logged and skipped.
-- Title and artist use the file's metadata when present. For missing tags, `Artist - Title` supplies both fields; otherwise the filename stem supplies the title. Edit or clear an incorrect embedded tag before relying on the filename.
-- Title and artist are handed to the game's wheel renderer. There's no top-left overlay.
-- Turning the radio off stops audible playback. The plugin allows about **0.6 seconds** while seated to distinguish an actual switch-off from the start of an exit animation. Switching to another station stops the custom audio.
-- Losing window focus does not itself pause the station. Audio holds its place when the game clock stalls or the game stops updating the plugin; it resumes when updates return. This is a pause heuristic, not a direct pause-menu hook.
-- The shipped build plays local files only. It doesn't download or stream music. The source includes inactive media-control code; Spotify and YouTube are not available as selectable sources.
+Keep the radio wheel open with your station selected.
 
-## What happens when you get out
+| Key | My Station | Desktop Music |
+| --- | --- | --- |
+| Page Down / Page Up | Next / previous file | Next / previous track |
+| Delete | — | Play or pause Spotify |
+| + / − (including numpad) | Adjust radio volume | Adjust radio volume |
 
-The song stays with the last car rather than following you at full volume. Inside, it plays in stereo without the outside low-pass filter. Outside, the plugin estimates distance from the player to the car and pans toward the car relative to the camera. It blends the mix toward mono, muffles it, and reduces volume as you walk away.
+Each radio starts at 35%. Volume changes in five-point steps. Local playback remembers different cars' tracks and positions until you quit. Spotify uses a single desktop session across radios.
 
-- **0–35 m:** volume falls off quadratically. The gain multiplier is `0.55 × (1 − distance / 35)²` in this range, before the player's output volume. At **17.5 m** the multiplier is about **0.14**. At **35 m** it reaches zero.
-- **35–150 m:** silent, but the car can still be tracked. If you walk back toward it, the song can become audible again.
-- **150 m or farther:** the plugin stops tracking that car. It also forgets the car if its entity is gone or destroyed.
-- **Muffle and pan:** a two-stage low-pass filter rolls from about **1.8 kHz** beside the car toward **500 Hz** as you move away. Outside stereo placement attenuates the far side by up to 70%. Effect controls ease toward their new values with an **80 ms** time constant to avoid abrupt changes.
+**Local files.** MP3, AAC in M4A, FLAC, Ogg Vorbis and WAV are supported. Metadata supplies the title and artist, with `Artist - Title` as the fallback. Restart after adding files. The plugin skips links and junctions when scanning subfolders.
 
-These are game-world distances. The effect is an approximation on the plugin's audio output, not the game's original emitter, occlusion, or portable-radio system.
+**Spotify.** Use Spotify on the same Windows PC and start a track there first. Windows media controls supply the track details. Playback uses live audio from the Spotify process tree. It doesn't save audio or ask for a Spotify password, token or API key. Browser tabs and playback on another device aren't supported.
 
-## Performance and troubleshooting
+While tuned in, the plugin lowers Spotify's Windows mixer level to avoid an echo, then plays the sound through the radio effect. Tuning away pauses Spotify and restores its previous level. A Windows `rundll32.exe` helper waits for the game to exit so it can also restore the level after a crash. If Spotify stays quiet, close the game and adjust Spotify under **Settings → System → Sound → Volume mixer**. The recovery file is `our-radio/spotify-level.txt`.
 
-- Radio state is polled on a **100 ms** script wait instead of every rendered frame. Playback continues on the audio thread between polls. The plugin does not change graphics settings or set an FPS cap.
-- If the station is missing, check `mods\ViceHook.log` for `plugin our-radio.asi loaded` and `wheel: checked, My Station is on the wheel`. Build-specific hook errors usually mean your game build differs or another mod is changing the same code.
-- The new artwork build embeds an original 256×256 vinyl-road image and uses an unused wheel-art slot on the supported build. `artwork: original texture supplied and bound to My Station` means the file read was redirected and the custom wheel row was updated. If that message is absent, the older icon or the hidden slot's default icon can still appear. The plugin does not overwrite the game's texture archive.
-- If the station is silent, check that your files are under `mods\our-radio\music`, that your Windows default audio output is the one you want, and that the log reports a song count and a `playing` line. File-open errors also appear in the log.
-- For performance checks, use the runner's FPS display. `polling every 100 ms` in the plugin log breaks down the script update cost. A legacy log line calls the update rate `frames a second`; after throttling, that is **not** your gameplay FPS.
-- To uninstall, close the game and remove `mods\our-radio.asi`. You can keep or remove the separate `mods\our-radio\` folder. This plugin doesn't require replacing any game files or editing saves.
+## Station artwork
 
-## Build from source
+<img src="docs/station-logo.jpg" width="145" alt="Vinyl-road artwork"> <img src="docs/stolen-aux-420.jpg" width="145" alt="Stolen Aux raccoon artwork">
 
-On Windows with the 64-bit Rust MSVC toolchain and Visual Studio C++ Build Tools, run this from the repository root:
+The original vinyl-road and Stolen Aux designs are included as artwork. The ASI works without custom icons. On a runner that **already supports** `LARP_RADIO_ART_BC7`, point that setting at a full path to [station-logo.bc7](src/station-logo.bc7) or [desktop-logo.bc7](src/desktop-logo.bc7) before launch. The supported host supplies one shared texture slot. Both stations may use the same picture. Stock runners may show a built-in icon.
+
+## If something goes wrong
+
+- **No stations** — Check the latest `ViceHook.log` for `plugin our-radio.asi loaded` and `My Station is on the wheel`. If the game image is unsupported, restore your previous plugin. The [installation guide](INSTALL.md) explains the other messages.
+- **Spotify is silent** — Confirm Spotify plays locally through Windows, select Desktop Music again, and check the log for `Spotify is not open` or `lost Spotify's audio`. Try a local file to check the output separately.
+- **To uninstall** — Close the game completely, move `our-radio.asi` out of the plugin folder and keep your music directory. Restore the previous ASI if upgrading. Avoid hot reloading while audio is active.
+
+## Build and adapt
+
+Use 64-bit Rust MSVC and the Visual Studio C++ Build Tools on Windows.
 
 ```powershell
+cargo test --locked
 cargo build --release --locked
+Copy-Item -LiteralPath target\release\our_radio.dll -Destination our-radio.asi
 ```
 
-Rename `target\release\our_radio.dll` to `our-radio.asi` when installing it. The source includes the ViceHook entry point and playback state (`src/lib.rs`), in-game station and text integration (`src/game_radio.rs`), car-speaker effects (`src/effect.rs`), file decoding and metadata (`src/song.rs`), and the dormant Windows media-session code (`src/media.rs`).
+The default build includes Spotify. For a local-files-only build, use `cargo build --release --locked --no-default-features`. The `world-radio-trace` and `radio-diagnostics` features are for development. Ordinary tabletop playback needs neither. See [the porting notes](INSTALL.md#for-launcher-maintainers) before testing other builds.
 
-`src/logo.rs` supplies the embedded texture. To regenerate it from the included original artwork, install Pillow in your Python environment and run:
+## Credit
 
-```powershell
-python tools/encode_logo.py docs/station-logo.jpg src/station-logo.bc7
-```
+The original plugin code is [MIT licensed](LICENSE). You can remix and redistribute it. Keep the copyright and permission notice in copies or substantial portions, including binary distributions. Suggested credit for your README or credits screen:
+
+> Based on [Our Radio](https://github.com/Salutatorian/our-radio) by Salutatorian.
+
+The license covers this project's code and documentation. Third-party games, music, marks and screenshot content belong to their respective owners. This is an independent project.

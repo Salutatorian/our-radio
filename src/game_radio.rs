@@ -2,11 +2,20 @@
 //! The game's own stations are left as they are. This station has no
 //! built-in songs, so the music we play is the only thing heard on it.
 
-use std::collections::HashSet;
+#[cfg(feature = "radio-diagnostics")]
+use std::{collections::HashSet, sync::atomic::AtomicUsize};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
+#[cfg(feature = "desktop-music")]
+mod desktop;
+#[cfg(feature = "desktop-music")]
+pub(super) use desktop::selected as desktop_selected;
+#[cfg(feature = "desktop-music")]
+pub(super) use desktop::playing as desktop_playing;
+#[cfg(feature = "desktop-music")]
+pub(super) use desktop::world_voice_active as desktop_world_playing;
 const RADIO_PTR: usize = 0x0AB5_CDF8;
 const TAB: usize = 0x8;
 const TAB_COUNT: usize = 0x10;
@@ -45,10 +54,15 @@ static mut UI_TABLE: *mut u8 = ptr::null_mut();
 
 /// Every text lookup the game makes, so the label behind each line on screen
 /// can be found. Written from game threads, drained by the script thread.
+#[cfg(feature = "radio-diagnostics")]
 const TRACE_SLOTS: usize = 4096;
+#[cfg(feature = "radio-diagnostics")]
 static TRACE_AT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "radio-diagnostics")]
 static TRACE_READ: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "radio-diagnostics")]
 static TRACE_KEY: [AtomicU64; TRACE_SLOTS] = [const { AtomicU64::new(0) }; TRACE_SLOTS];
+#[cfg(feature = "radio-diagnostics")]
 static TRACE_TEXT: [AtomicU64; TRACE_SLOTS] = [const { AtomicU64::new(0) }; TRACE_SLOTS];
 const VOICE_AT: usize = 0x61C;
 
@@ -71,9 +85,13 @@ static mut SONG_GEN: u32 = 0;
 static SHOW_SONG: AtomicBool = AtomicBool::new(false);
 static SONG_HASH: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static SONG_TEXT: [AtomicPtr<u8>; 2] = [const { AtomicPtr::new(ptr::null_mut()) }; 2];
+#[cfg(feature = "radio-diagnostics")]
 static SONG_ASKED: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "radio-diagnostics")]
 static SONG_ANSWERED: AtomicU32 = AtomicU32::new(0);
 static SONG_ASKED_AT: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "world-radio-trace")]
+static WORLD_TITLE_HANDLE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// The wheel asks for its song line every frame it is drawn.
 const WHEEL_SHOWN_MS: u64 = 300;
 
@@ -85,6 +103,13 @@ extern "system" {
     fn FlushInstructionCache(process: *mut c_void, addr: *const c_void, size: usize) -> i32;
     fn GetCurrentProcess() -> *mut c_void;
     fn GetTickCount64() -> u64;
+    fn ReadProcessMemory(
+        process: *mut c_void,
+        addr: *const c_void,
+        out: *mut c_void,
+        len: usize,
+        read: *mut usize,
+    ) -> i32;
 }
 
 const MEM_COMMIT: u32 = 0x1000;
@@ -134,26 +159,23 @@ pub(super) fn memory_protection(addr: usize, len: usize) -> Option<u32> {
         .then_some(info.protect)
 }
 
-pub(super) unsafe fn replace_pointer(slot: *mut *mut c_void, old: *mut c_void, new: *mut c_void) -> bool {
-    let mut protection = 0;
-    let len = std::mem::size_of::<usize>();
-    if VirtualProtect(slot.cast(), len, PAGE_READWRITE, &mut protection) == 0 {
-        return false;
-    }
-    let changed = AtomicPtr::from_ptr(slot)
-        .compare_exchange(old, new, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok();
-    let mut ignored = 0;
-    VirtualProtect(slot.cast(), len, protection, &mut ignored);
-    changed
-}
-
+// The runner keeps reshaping its 20k+ memory regions, so VirtualQuery waits on
+// the address-space lock for up to milliseconds; a checked copy does not.
 fn read_bytes(addr: usize, out: &mut [u8]) -> bool {
-    if !readable(addr, out.len()) {
+    if addr < 0x10000 {
         return false;
     }
-    unsafe { ptr::copy_nonoverlapping(addr as *const u8, out.as_mut_ptr(), out.len()) };
-    true
+    let mut copied = 0;
+    let ok = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            addr as *const c_void,
+            out.as_mut_ptr().cast(),
+            out.len(),
+            &mut copied,
+        )
+    };
+    ok != 0 && copied == out.len()
 }
 
 pub(super) fn read_u32(addr: usize) -> Option<u32> {
@@ -256,6 +278,10 @@ unsafe extern "system" fn lookup_detour(dict: u32, hash: u32) -> *mut c_void {
     if hash == CUSTOM && !TEXT.is_null() && TEXT_READY {
         return TEXT as *mut c_void;
     }
+    #[cfg(feature = "desktop-music")]
+    if let Some(text) = desktop::label(hash) {
+        return text;
+    }
     for which in 0..2 {
         if hash != 0 && hash == SONG_HASH[which].load(Ordering::Acquire) {
             let text = SONG_TEXT[which].load(Ordering::Acquire);
@@ -266,9 +292,12 @@ unsafe extern "system" fn lookup_detour(dict: u32, hash: u32) -> *mut c_void {
     }
     let orig = TEXT_ORIG.expect("text hook");
     let found = orig(dict, hash);
-    let slot = TRACE_AT.fetch_add(1, Ordering::Relaxed) % TRACE_SLOTS;
-    TRACE_KEY[slot].store((dict as u64) << 32 | hash as u64, Ordering::Relaxed);
-    TRACE_TEXT[slot].store(found as u64, Ordering::Relaxed);
+    #[cfg(feature = "radio-diagnostics")]
+    {
+        let slot = TRACE_AT.fetch_add(1, Ordering::Relaxed) % TRACE_SLOTS;
+        TRACE_KEY[slot].store((dict as u64) << 32 | hash as u64, Ordering::Relaxed);
+        TRACE_TEXT[slot].store(found as u64, Ordering::Relaxed);
+    }
     // Any real text object works as the model for the station name; the one
     // label this used to wait for is never looked up on this build.
     if TEXT_TEMPLATE.is_null() && !found.is_null() {
@@ -279,7 +308,7 @@ unsafe extern "system" fn lookup_detour(dict: u32, hash: u32) -> *mut c_void {
 
 fn install_text(base: *mut u8) -> Result<(), &'static str> {
     unsafe {
-        if TEXT_ORIG.is_some() {
+        if let Some(_) = TEXT_ORIG {
             return Ok(());
         }
         let target = base.add(LOOKUP);
@@ -321,6 +350,7 @@ fn install_text(base: *mut u8) -> Result<(), &'static str> {
 }
 
 fn song_line(found: u32, which: usize) -> u32 {
+    #[cfg(feature = "radio-diagnostics")]
     SONG_ASKED.fetch_add(1, Ordering::Relaxed);
     SONG_ASKED_AT.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
     if found != 0 || !SHOW_SONG.load(Ordering::Relaxed) {
@@ -328,13 +358,29 @@ fn song_line(found: u32, which: usize) -> u32 {
     }
     let hash = SONG_HASH[which].load(Ordering::Acquire);
     if hash != 0 {
+        #[cfg(feature = "radio-diagnostics")]
         SONG_ANSWERED.fetch_add(1, Ordering::Relaxed);
     }
     hash
 }
 
 unsafe extern "system" fn title_detour(handle: *const u64) -> u32 {
+    #[cfg(feature = "world-radio-trace")]
+    {
+        // The build-checked getter prologue reads exactly these two cells.
+        WORLD_TITLE_HANDLE[0].store(handle.read_unaligned(), Ordering::Relaxed);
+        WORLD_TITLE_HANDLE[1].store(handle.add(1).read_unaligned(), Ordering::Relaxed);
+    }
     song_line(TITLE_ORIG.expect("title hook")(handle), 0)
+}
+
+#[cfg(feature = "world-radio-trace")]
+pub fn world_trace_snapshot() -> (usize, u64, usize, Option<u32>, [u64; 2]) {
+    let (object, current, clone, voice) = unsafe {
+        let voice = (!CLONE.is_null()).then(|| read_u32(CLONE as usize + VOICE_AT)).flatten();
+        (OBJECT, CURRENT_STATION, CLONE as usize, voice)
+    };
+    (object, current, clone, voice, WORLD_TITLE_HANDLE.each_ref().map(|cell| cell.load(Ordering::Relaxed)))
 }
 
 unsafe extern "system" fn artist_detour(handle: *const u64) -> u32 {
@@ -377,11 +423,11 @@ fn install_song_line(base: *mut u8) -> &'static str {
             return "song line: could not allocate";
         }
         TITLE_ORIG = install_getter(base.add(TITLE_GETTER), mem, title_detour);
-        if TITLE_ORIG.is_none() {
+        if let None = TITLE_ORIG {
             return "song line: the title code is not where this build expects";
         }
         ARTIST_ORIG = install_getter(base.add(ARTIST_GETTER), mem.add(0x40), artist_detour);
-        if ARTIST_ORIG.is_none() {
+        if let None = ARTIST_ORIG {
             return "song line: the artist code is not where this build expects";
         }
         "song line: hooked"
@@ -420,6 +466,7 @@ pub fn wheel_open() -> bool {
 }
 
 /// How often the wheel asked for a song line, and how often we answered.
+#[cfg(feature = "radio-diagnostics")]
 pub fn song_line_counts() -> (u32, u32) {
     (SONG_ASKED.load(Ordering::Relaxed), SONG_ANSWERED.load(Ordering::Relaxed))
 }
@@ -452,6 +499,8 @@ fn name_ready(station: &str) -> bool {
         let pointer = TEXT.add(0x400) as u64;
         ptr::copy_nonoverlapping(pointer.to_le_bytes().as_ptr(), TEXT.add(8), 8);
         TEXT_KIND = kind;
+        #[cfg(feature = "desktop-music")]
+        desktop::prepare_label(TEXT, kind);
         TEXT_READY = true;
         true
     }
@@ -471,41 +520,47 @@ fn looks_like_station(station: usize) -> bool {
 }
 
 fn build_clone(template: usize) -> bool {
+    let built = copy_station(template, CUSTOM, &raw mut CLONE);
+    unsafe { BUILT = built };
+    built
+}
+
+fn copy_station(template: usize, hash: u32, slot: *mut *mut u8) -> bool {
     unsafe {
-        if CLONE.is_null() {
-            CLONE = VirtualAlloc(
+        if (*slot).is_null() {
+            *slot = VirtualAlloc(
                 ptr::null_mut(),
                 0x1000,
                 MEM_COMMIT | MEM_RESERVE,
                 PAGE_READWRITE,
             ) as *mut u8;
-            if CLONE.is_null() {
+            if (*slot).is_null() {
                 return false;
             }
         }
-        ptr::write_bytes(CLONE, 0, 0x1000);
-        if !read_bytes(template, std::slice::from_raw_parts_mut(CLONE, STATION_BYTES)) {
+        let clone = *slot;
+        ptr::write_bytes(clone, 0, 0x1000);
+        if !read_bytes(template, std::slice::from_raw_parts_mut(clone, STATION_BYTES)) {
             return false;
         }
-        let clone = CLONE as usize;
         let mut offset = 0;
         while offset + 8 <= STATION_BYTES {
-            let value = u64::from_le_bytes(std::slice::from_raw_parts(CLONE.add(offset), 8).try_into().unwrap());
+            let value = u64::from_le_bytes(std::slice::from_raw_parts(clone.add(offset), 8).try_into().unwrap());
             if value >= template as u64 && value < (template + STATION_BYTES) as u64 {
                 let moved = clone as u64 + (value - template as u64);
-                ptr::copy_nonoverlapping(moved.to_le_bytes().as_ptr(), CLONE.add(offset), 8);
+                ptr::copy_nonoverlapping(moved.to_le_bytes().as_ptr(), clone.add(offset), 8);
             }
             offset += 8;
         }
         // Reset the copy to an idle station and drop the songs it inherited.
-        let put32 = |off: usize, value: u32| unsafe {
-            ptr::copy_nonoverlapping(value.to_le_bytes().as_ptr(), CLONE.add(off), 4);
+        let put32 = |off: usize, value: u32| {
+            ptr::copy_nonoverlapping(value.to_le_bytes().as_ptr(), clone.add(off), 4);
         };
-        let put64 = |off: usize, value: u64| unsafe {
-            ptr::copy_nonoverlapping(value.to_le_bytes().as_ptr(), CLONE.add(off), 8);
+        let put64 = |off: usize, value: u64| {
+            ptr::copy_nonoverlapping(value.to_le_bytes().as_ptr(), clone.add(off), 8);
         };
         put32(0x14, 0);
-        ptr::write_bytes(CLONE.add(0x20), 0, 0x100);
+        ptr::write_bytes(clone.add(0x20), 0, 0x100);
         put32(0x120, 10);
         put64(0x124, 0);
         put32(0x12C, 0);
@@ -513,12 +568,12 @@ fn build_clone(template: usize) -> bool {
         put32(0x338, 0);
         put64(0x340, 0x7F);
         put64(0x348, 0x7F);
-        ptr::write_bytes(CLONE.add(0x350), 0, 0x10);
-        ptr::write_bytes(CLONE.add(0x368), 0, 0x38);
+        ptr::write_bytes(clone.add(0x350), 0, 0x10);
+        ptr::write_bytes(clone.add(0x368), 0, 0x38);
         put64(0x3A0, 0xBFF0_0000_0000_0000);
         put64(0x3C0, 0);
         put64(0x3D8, 0);
-        ptr::write_bytes(CLONE.add(0x3E7), 0, 0x60A - 0x3E7);
+        ptr::write_bytes(clone.add(0x3E7), 0, 0x60A - 0x3E7);
         put32(0x61C, 0xFFFF_FFFF);
         let Some(asset) = read_u64(template + ASSET_AT) else {
             return false;
@@ -536,16 +591,15 @@ fn build_clone(template: usize) -> bool {
             }
             k += 1;
         }
-        copy[8..12].copy_from_slice(&CUSTOM.to_le_bytes());
+        copy[8..12].copy_from_slice(&hash.to_le_bytes());
         copy[0x38..0x3C].fill(0);
         if alen > 0x48 {
             copy[0x3C..0x40].fill(0);
             copy[0x40..alen].fill(0);
         }
-        ptr::copy_nonoverlapping(copy.as_ptr(), CLONE.add(ASSET_COPY), alen);
-        let asset_ptr = CLONE.add(ASSET_COPY) as u64;
-        ptr::copy_nonoverlapping(asset_ptr.to_le_bytes().as_ptr(), CLONE.add(ASSET_AT), 8);
-        BUILT = true;
+        ptr::copy_nonoverlapping(copy.as_ptr(), clone.add(ASSET_COPY), alen);
+        let asset_ptr = clone.add(ASSET_COPY) as u64;
+        ptr::copy_nonoverlapping(asset_ptr.to_le_bytes().as_ptr(), clone.add(ASSET_AT), 8);
         true
     }
 }
@@ -682,6 +736,19 @@ fn wheel_state_from_snapshot(snapshot: &[u8; CURRENT + 8 - LIST], clone: u64) ->
 
 #[cfg(test)]
 #[test]
+fn reads_copy_mapped_memory_and_refuse_bad_addresses() {
+    let source = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let mut out = [0u8; 8];
+    assert!(read_bytes(source.as_ptr() as usize, &mut out));
+    assert_eq!(out, source);
+    assert!(!read_bytes(0x10, &mut out));
+    let page = unsafe { VirtualAlloc(ptr::null_mut(), 0x1000, MEM_RESERVE, PAGE_NOACCESS) };
+    assert!(!page.is_null());
+    assert!(!read_bytes(page as usize, &mut out));
+}
+
+#[cfg(test)]
+#[test]
 fn wheel_snapshot_finds_the_station_only_at_a_complete_slot() {
     let clone = 0x1122_3344_5566_7788u64;
     let mut bytes = [0; 24];
@@ -792,12 +859,18 @@ pub fn tick(base: *mut c_void, station_name: &str) -> Option<&'static str> {
                     ART_LOGGED = true;
                     return Some("artwork: original texture supplied and bound to My Station");
                 }
+                #[cfg(feature = "desktop-music")]
+                if let Some(note) = desktop::tick(OBJECT, count, wheel) {
+                    return Some(note);
+                }
                 return None;
             }
             if ON_WHEEL {
                 ON_WHEEL = false;
                 ART_BOUND = false;
                 ART_LOGGED = false;
+                #[cfg(feature = "desktop-music")]
+                desktop::reset();
                 return Some("wheel: checked, the game removed My Station");
             }
         }
@@ -865,6 +938,24 @@ pub fn playing() -> bool {
     selected() && unsafe { read_u32(CLONE as usize + VOICE_AT) } != Some(u32::MAX)
 }
 
+/// My Station or Desktop Music has the game's playback voice while the
+/// player is not in a vehicle. Tabletop radios do this; the car radio does not.
+pub fn world_voice_active() -> bool {
+    unsafe {
+        if !ON_WHEEL || CURRENT_STATION != 0 {
+            return false;
+        }
+        let station = !CLONE.is_null()
+            && read_u32(CLONE as usize + VOICE_AT).is_some_and(|voice| voice != u32::MAX);
+        #[cfg(feature = "desktop-music")]
+        let desktop = desktop::world_voice_active();
+        #[cfg(not(feature = "desktop-music"))]
+        let desktop = false;
+        station || desktop
+    }
+}
+
+#[cfg(feature = "radio-diagnostics")]
 fn text_of(object: u64) -> String {
     let Some(string) = read_u64(object as usize + 8).filter(|&s| s != 0) else {
         return String::from("(none)");
@@ -883,6 +974,7 @@ fn text_of(object: u64) -> String {
 }
 
 /// Text lookups not seen before, as log lines.
+#[cfg(feature = "radio-diagnostics")]
 pub fn new_text_lookups(seen: &mut HashSet<u64>) -> Vec<String> {
     let end = TRACE_AT.load(Ordering::Relaxed);
     let mut at = TRACE_READ.load(Ordering::Relaxed).max(end.saturating_sub(TRACE_SLOTS));

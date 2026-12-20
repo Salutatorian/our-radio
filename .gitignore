@@ -5,3 +5,9 @@
 *.mp4
 /music/
 /mods/
+__pycache__/
+*.pdb
+*.zip
+spotify-level.txt
+station.txt
+ui-reads.txt

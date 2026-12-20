@@ -1,10 +1,12 @@
 use rodio::Source;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::{fs::File, path::Path, time::Duration};
 use symphonia::core::{
     audio::SampleBuffer,
     codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL},
     errors::Error,
-    formats::{FormatOptions, FormatReader},
+    formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
     io::MediaSourceStream,
     meta::{MetadataOptions, MetadataRevision, StandardTagKey},
     probe::Hint,
@@ -20,6 +22,7 @@ pub struct Song {
     pos: usize,
     channels: u16,
     rate: u32,
+    packet_at: Arc<AtomicU64>,
     pub title: Option<String>,
     pub artist: Option<String>,
 }
@@ -42,7 +45,16 @@ fn read_tags(revision: Option<&MetadataRevision>, title: &mut Option<String>, ar
 }
 
 impl Song {
-    pub fn open(path: &Path) -> Result<Self, String> {
+    pub fn open(path: &Path, resume_at: u64) -> Result<Self, String> {
+        if resume_at != 0 {
+            if let Ok(song) = Self::open_at(path, resume_at) {
+                return Ok(song);
+            }
+        }
+        Self::open_at(path, 0)
+    }
+
+    fn open_at(path: &Path, resume_at: u64) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
         let mut hint = Hint::new();
@@ -68,15 +80,32 @@ impl Song {
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| e.to_string())?;
         let track = track.id;
-        let mut song = Song { format, decoder, track, buffer: None, pos: 0, channels: 2, rate: 44_100, title, artist };
-        if !song.refill() {
+        let mut song = Song {
+            format, decoder, track, buffer: None, pos: 0, channels: 2, rate: 44_100,
+            packet_at: Arc::new(AtomicU64::new(0)), title, artist,
+        };
+        if resume_at != 0 {
+            let seeked = song.format.seek(SeekMode::Accurate, SeekTo::TimeStamp {
+                ts: resume_at, track_id: track,
+            }).map_err(|error| error.to_string())?;
+            if seeked.actual_ts > resume_at {
+                return Err("seek passed saved track position".into());
+            }
+            song.decoder.reset();
+        }
+        if !song.refill(resume_at) {
             return Err("no audio in file".into());
         }
         Ok(song)
     }
 
-    fn refill(&mut self) -> bool {
+    pub fn packet_position(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.packet_at)
+    }
+
+    fn refill(&mut self, resume_at: u64) -> bool {
         let mut errors = 0;
+        let mut preroll = 0;
         loop {
             let Ok(packet) = self.format.next_packet() else {
                 return false;
@@ -86,6 +115,13 @@ impl Song {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
+                    if packet.ts() < resume_at {
+                        preroll += 1;
+                        if preroll >= 32 {
+                            return false;
+                        }
+                        continue;
+                    }
                     if decoded.frames() == 0 {
                         continue;
                     }
@@ -96,6 +132,9 @@ impl Song {
                     self.rate = spec.rate;
                     self.buffer = Some(buffer);
                     self.pos = 0;
+                    // Track decoded audio rather than the sink clock, which
+                    // also advances while the pause effect outputs silence.
+                    self.packet_at.store(packet.ts(), Ordering::Relaxed);
                     return true;
                 }
                 Err(Error::DecodeError(_)) if errors < 3 => errors += 1,
@@ -114,7 +153,7 @@ impl Iterator for Song {
 
     fn next(&mut self) -> Option<f32> {
         while self.remaining() == 0 {
-            if !self.refill() {
+            if !self.refill(0) {
                 return None;
             }
         }
@@ -139,5 +178,57 @@ impl Source for Song {
 
     fn total_duration(&self) -> Option<Duration> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_resume(path: &Path) {
+        let mut original = Song::open(path, 0).unwrap();
+        let samples = original.sample_rate() as usize * original.channels() as usize;
+        assert_eq!(original.by_ref().take(samples).count(), samples);
+        let checkpoint = original.packet_position().load(Ordering::Relaxed);
+        assert_ne!(checkpoint, 0);
+
+        let mut resumed = Song::open(path, checkpoint).unwrap();
+        assert_eq!(resumed.packet_position().load(Ordering::Relaxed), checkpoint, "{path:?}");
+        assert_eq!(resumed.by_ref().take(samples).count(), samples);
+    }
+
+    #[test]
+    fn wav_resumes_at_saved_packet_and_out_of_range_seek_restarts() {
+        let path = std::env::temp_dir().join(format!("our-radio-resume-{}.wav", std::process::id()));
+        let data_len = 8_000u32 * 2 * 3;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + data_len).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes()); // PCM format chunk size
+        wav.extend(1u16.to_le_bytes()); // PCM encoding
+        wav.extend(1u16.to_le_bytes()); // mono
+        wav.extend(8_000u32.to_le_bytes());
+        wav.extend(16_000u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes()); // block align
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(data_len.to_le_bytes());
+        wav.resize(wav.len() + data_len as usize, 0);
+        std::fs::write(&path, wav).unwrap();
+        check_resume(&path);
+        let fallback = Song::open(&path, 1_000_000_000).unwrap();
+        assert_eq!(fallback.packet_position().load(Ordering::Relaxed), 0);
+        drop(fallback);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires test audio named resume.{mp3,m4a,flac,ogg,wav} in OUR_RADIO_TEST_AUDIO"]
+    fn seek_fixture_formats() {
+        let dir = std::path::PathBuf::from(std::env::var_os("OUR_RADIO_TEST_AUDIO").unwrap());
+        for ext in ["mp3", "m4a", "flac", "ogg", "wav"] {
+            check_resume(&dir.join("resume").with_extension(ext));
+        }
     }
 }
